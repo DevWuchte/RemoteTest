@@ -7,8 +7,12 @@ from pathlib import Path
 try:
     from PIL import Image
 except ImportError:
+    import importlib
+    import site
     import subprocess
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "pillow"])
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "--user", "pillow"])
+    importlib.invalidate_caches()
+    sys.path.append(site.getusersitepackages())
     from PIL import Image
 
 engine = Path(sys.argv[1]).resolve()
