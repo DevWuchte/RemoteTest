@@ -170,19 +170,38 @@ jobs:
         working-directory: engine
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec
-          mv ./flutter/build/windows/arm64/runner/Release ./ProjectZeroRemote
+          mv ./flutter/build/windows/arm64/runner/Release ./Wucherer.Pro
+          Rename-Item ./Wucherer.Pro/rustdesk.exe Wucherer.Pro.exe
 
       - name: Ergebnis prüfen
         working-directory: engine
         run: |
-          foreach ($item in @("rustdesk.exe", "librustdesk.dll", "flutter_windows.dll", "data")) {
-            if (!(Test-Path "ProjectZeroRemote/$item")) { Write-Error "Fehlt: $item"; exit 1 }
+          foreach ($item in @("Wucherer.Pro.exe", "librustdesk.dll", "flutter_windows.dll", "data")) {
+            if (!(Test-Path "Wucherer.Pro/$item")) { Write-Error "Fehlt: $item"; exit 1 }
           }
+
+      # Einzelne Setup-EXE (Inno Setup). Schlägt das fehl, bleibt der Ordner trotzdem erhalten.
+      - name: Setup-EXE bauen
+        continue-on-error: true
+        working-directory: engine
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DSourceDir=$PWD\Wucherer.Pro" "$env:GITHUB_WORKSPACE\installer\wucherer-pro.iss"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Move-Item "$env:GITHUB_WORKSPACE\installer\Output\Wucherer.Pro-Setup-arm64.exe" .
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ProjectZeroRemote-windows-arm64
-          path: engine/ProjectZeroRemote
+          name: Wucherer.Pro-windows-arm64-Ordner
+          path: engine/Wucherer.Pro
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: Wucherer.Pro-windows-arm64-Setup
+          path: engine/Wucherer.Pro-Setup-arm64.exe
+          if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
   # 3) macOS (Apple Silicon)
@@ -271,14 +290,21 @@ jobs:
       - name: App signieren (Ad-hoc) und verpacken
         working-directory: engine
         run: |
-          APP="flutter/build/macos/Build/Products/Release/RustDesk.app"
-          test -d "$APP"
+          SRC="flutter/build/macos/Build/Products/Release/RustDesk.app"
+          APP="flutter/build/macos/Build/Products/Release/Wucherer.Pro.app"
+          test -d "$SRC"
+          mv "$SRC" "$APP"
+          PL="$APP/Contents/Info.plist"
+          for k in CFBundleName CFBundleDisplayName; do
+            /usr/libexec/PlistBuddy -c "Set :$k Wucherer.Pro" "$PL" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :$k string Wucherer.Pro" "$PL"
+          done
           codesign --force --deep --sign - --entitlements flutter/macos/Runner/Release.entitlements "$APP"
           codesign --verify --deep --strict "$APP"
           # ditto erhält die internen Verknüpfungen (zip/tar würde sie zerstören).
-          ditto -c -k --keepParent "$APP" ProjectZeroRemote-macos-arm64.zip
+          ditto -c -k --keepParent "$APP" Wucherer.Pro-macos-arm64.zip
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ProjectZeroRemote-macos-arm64
-          path: engine/ProjectZeroRemote-macos-arm64.zip
+          name: Wucherer.Pro-macos-arm64
+          path: engine/Wucherer.Pro-macos-arm64.zip
