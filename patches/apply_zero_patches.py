@@ -15,7 +15,7 @@ from pathlib import Path
 SERVER = "remote.wucherer.pro"
 # Öffentlicher Serverschlüssel (kein Geheimnis). Kommt aus dem bisherigen Projekt.
 SERVER_KEY = "6yTuDae44MaMXnWU5UhXmUcYqEZzMt9iu1UIA6yTaP0="
-APP_NAME = "ProjectZeroRemote"
+APP_NAME = "Wucherer.Pro"
 ORG = "pro.wucherer.projectzero"
 BUNDLE_ID = "pro.wucherer.projectzero.remote"
 # ---------------------------------------------------------------------------
@@ -85,5 +85,47 @@ if xc.exists():
         print("ok: macOS Bundle-ID")
     else:
         print("WARNUNG: Bundle-ID nicht angepasst")
+
+# 4) Sichtbare "RustDesk"-Texte durch den eigenen Namen ersetzen (nur Anzeigetexte,
+#    die Schlüssel der Übersetzungstabellen bleiben, sonst findet die App sie nicht mehr).
+pair = re.compile(r'\("((?:[^"\\]|\\.)*)",\s*"((?:[^"\\]|\\.)*)"\)')
+
+
+def brand_pair(m):
+    key, val = m.group(1), m.group(2)
+    if "RustDesk" not in key and "RustDesk" not in val:
+        return m.group(0)
+    shown = val if val else key  # leerer Wert = App zeigt den Schlüssel an
+    return '("%s", "%s")' % (key, shown.replace("RustDesk", APP_NAME))
+
+
+changed = 0
+for f in sorted((root / "src/lang").glob("*.rs")):
+    text = f.read_text(encoding="utf-8")
+    new = pair.sub(brand_pair, text)
+    if new != text:
+        f.write_text(new, encoding="utf-8")
+        changed += 1
+if changed == 0:
+    sys.exit("FEHLER: keine Sprachdateien angepasst.")
+print(f"ok: Anzeigetexte in {changed} Sprachdateien")
+
+# 5) Windows-Dateieigenschaften (Name, Firma) und macOS-Copyright.
+rc = root / "flutter/windows/runner/Runner.rc"
+if rc.exists():
+    t = rc.read_text(encoding="latin-1")
+    for field, value in [
+        ("CompanyName", "Wucherer.Pro"),
+        ("FileDescription", "Wucherer.Pro"),
+        ("ProductName", "Wucherer.Pro"),
+        ("LegalCopyright", "Copyright 2026 Wucherer.Pro"),
+    ]:
+        t = re.sub(r'(VALUE "%s",\s*)"[^"]*"' % field, lambda m: m.group(1) + '"%s"' % value, t)
+    rc.write_text(t, encoding="latin-1")
+    print("ok: Windows-Dateieigenschaften")
+if xc.exists():
+    t = xc.read_text(encoding="utf-8")
+    t = re.sub(r"(PRODUCT_COPYRIGHT\s*=\s*).*", r"\g<1>Copyright 2026 Wucherer.Pro", t)
+    xc.write_text(t, encoding="utf-8")
 
 print("Alle Project-Zero-Patches angewendet.")
