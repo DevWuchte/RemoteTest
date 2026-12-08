@@ -22,6 +22,9 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
 
+permissions:
+  contents: read
+
 jobs:
   # ---------------------------------------------------------------------------
   # 1) Verbindungscode zwischen Rust-Kern und Flutter-Oberfläche erzeugen
@@ -84,11 +87,21 @@ jobs:
   # ---------------------------------------------------------------------------
   # 2) Windows (ARM64)
   # ---------------------------------------------------------------------------
-  windows-arm64:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+          - arch: x64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
     needs: [bridge]
-    runs-on: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     env:
-      TRIPLET: arm64-windows-static
+      TRIPLET: ${{ matrix.arch }}-windows-static
     steps:
       - name: Cache-Variablen für vcpkg exportieren
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
@@ -122,6 +135,7 @@ jobs:
           architecture: x64
 
       - name: Dart/Flutter auf ARM64 umstellen
+        if: matrix.arch == 'arm64'
         run: |
           $flutterRoot = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
           Remove-Item -Force "$flutterRoot\bin\cache\engine-dart-sdk.stamp" -ErrorAction SilentlyContinue
@@ -137,12 +151,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          targets: aarch64-pc-windows-msvc
+          targets: ${{ matrix.target }}
           components: "rustfmt"
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
-          prefix-key: zero-win-arm64
+          prefix-key: zero-win-${{ matrix.arch }}
           workspaces: engine
 
       - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
@@ -155,7 +169,7 @@ jobs:
         working-directory: engine
         shell: bash
         env:
-          VCPKG_DEFAULT_HOST_TRIPLET: arm64-windows-static
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.arch }}-windows-static
         run: |
           if ! $VCPKG_ROOT/vcpkg install --triplet $TRIPLET --x-install-root="$VCPKG_ROOT/installed"; then
             find "${VCPKG_ROOT}/" -name "*.log" | while read -r f; do echo "$f:"; cat "$f"; done
@@ -170,7 +184,7 @@ jobs:
         working-directory: engine
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec
-          mv ./flutter/build/windows/arm64/runner/Release ./Wucherer.Pro
+          mv ./flutter/build/windows/${{ matrix.arch }}/runner/Release ./Wucherer.Pro
           Rename-Item ./Wucherer.Pro/rustdesk.exe Wucherer.Pro.exe
 
       - name: Ergebnis prüfen
@@ -182,26 +196,25 @@ jobs:
 
       # Einzelne Setup-EXE (Inno Setup). Schlägt das fehl, bleibt der Ordner trotzdem erhalten.
       - name: Setup-EXE bauen
-        continue-on-error: true
         working-directory: engine
         run: |
           choco install innosetup -y --no-progress
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe" }
-          & $iscc "/DSourceDir=$PWD\Wucherer.Pro" "$env:GITHUB_WORKSPACE\installer\wucherer-pro.iss"
+          & $iscc "/DSourceDir=$PWD\Wucherer.Pro" "/DAppArch=${{ matrix.arch }}" "/DAppVersion=$env:RUSTDESK_TAG" "/DSetupIcon=$PWD\flutter\windows\runner\resources\app_icon.ico" "$env:GITHUB_WORKSPACE\installer\wucherer-pro.iss"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Move-Item "$env:GITHUB_WORKSPACE\installer\Output\Wucherer.Pro-Setup-arm64.exe" .
+          Move-Item "$env:GITHUB_WORKSPACE\installer\Output\Wucherer.Pro-Setup-${{ matrix.arch }}.exe" .
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: Wucherer.Pro-windows-arm64-Ordner
+          name: Wucherer.Pro-windows-${{ matrix.arch }}-Ordner
           path: engine/Wucherer.Pro
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: Wucherer.Pro-windows-arm64-Setup
-          path: engine/Wucherer.Pro-Setup-arm64.exe
-          if-no-files-found: ignore
+          name: Wucherer.Pro-windows-${{ matrix.arch }}-Setup
+          path: engine/Wucherer.Pro-Setup-${{ matrix.arch }}.exe
+          if-no-files-found: error
 
   # ---------------------------------------------------------------------------
   # 3) macOS (Apple Silicon)
@@ -287,24 +300,18 @@ jobs:
           export MACOSX_DEPLOYMENT_TARGET="${MIN_MACOS_VERSION}"
           ./build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit
 
-      - name: App signieren (Ad-hoc) und verpacken
-        working-directory: engine
-        run: |
-          SRC="flutter/build/macos/Build/Products/Release/RustDesk.app"
-          APP="flutter/build/macos/Build/Products/Release/Wucherer.Pro.app"
-          test -d "$SRC"
-          mv "$SRC" "$APP"
-          PL="$APP/Contents/Info.plist"
-          for k in CFBundleName CFBundleDisplayName; do
-            /usr/libexec/PlistBuddy -c "Set :$k Wucherer.Pro" "$PL" 2>/dev/null \
-              || /usr/libexec/PlistBuddy -c "Add :$k string Wucherer.Pro" "$PL"
-          done
-          codesign --force --deep --sign - --entitlements flutter/macos/Runner/Release.entitlements "$APP"
-          codesign --verify --deep --strict "$APP"
-          # ditto erhält die internen Verknüpfungen (zip/tar würde sie zerstören).
-          ditto -c -k --keepParent "$APP" Wucherer.Pro-macos-arm64.zip
+      - name: App signieren und DMG notarisieren
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: bash scripts/sign_macos.sh
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: Wucherer.Pro-macos-arm64
-          path: engine/Wucherer.Pro-macos-arm64.zip
+          path: engine/Wucherer.Pro-macos-arm64.dmg
+          if-no-files-found: error
