@@ -2,15 +2,16 @@ name: Wucherer.Pro Remote bauen
 
 # Von Hand startbar: Reiter "Actions" -> "Project Zero Remote bauen" -> "Run workflow".
 on:
+  schedule:
+    - cron: "0 3 1 * *"   # automatisch am 1. jedes Monats, 03:00 UTC
   workflow_dispatch:
     inputs:
       rustdesk_tag:
-        description: "RustDesk-Version (Git-Tag), auf der aufgebaut wird"
-        default: "1.5.3"
+        description: "RustDesk-Version: 'latest' = neueste Version, oder ein Tag wie 1.5.3"
+        default: "latest"
         required: true
 
 env:
-  RUSTDESK_TAG: ${{ inputs.rustdesk_tag }}
   CARGO_EXPAND_VERSION: "1.0.95"
   FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
   # Versionen wie in der offiziellen RustDesk-CI für Windows-ARM und Mac-ARM.
@@ -22,15 +23,36 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
 
-permissions:
-  contents: read
-
 jobs:
+  # ---------------------------------------------------------------------------
+  # 0) Welche RustDesk-Version wird verwendet? (Standard: die neueste Release)
+  # ---------------------------------------------------------------------------
+  version:
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.rustdesk_tag || 'latest' }}
+        run: |
+          if [ "$WANTED" = "latest" ]; then
+            TAG=$(gh api repos/rustdesk/rustdesk/releases/latest --jq .tag_name)
+          else
+            TAG="$WANTED"
+          fi
+          echo "RustDesk-Version: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   # ---------------------------------------------------------------------------
   # 1) Verbindungscode zwischen Rust-Kern und Flutter-Oberfläche erzeugen
   # ---------------------------------------------------------------------------
   bridge:
+    needs: [version]
     runs-on: ubuntu-22.04
+    env:
+      RUSTDESK_TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -87,21 +109,12 @@ jobs:
   # ---------------------------------------------------------------------------
   # 2) Windows (ARM64)
   # ---------------------------------------------------------------------------
-  windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
-          - arch: x64
-            runner: windows-2022
-            target: x86_64-pc-windows-msvc
-    needs: [bridge]
-    runs-on: ${{ matrix.runner }}
+  windows-arm64:
+    needs: [version, bridge]
+    runs-on: windows-11-arm
     env:
-      TRIPLET: ${{ matrix.arch }}-windows-static
+      TRIPLET: arm64-windows-static
+      RUSTDESK_TAG: ${{ needs.version.outputs.tag }}
     steps:
       - name: Cache-Variablen für vcpkg exportieren
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
@@ -135,7 +148,6 @@ jobs:
           architecture: x64
 
       - name: Dart/Flutter auf ARM64 umstellen
-        if: matrix.arch == 'arm64'
         run: |
           $flutterRoot = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
           Remove-Item -Force "$flutterRoot\bin\cache\engine-dart-sdk.stamp" -ErrorAction SilentlyContinue
@@ -151,12 +163,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          targets: ${{ matrix.target }}
+          targets: aarch64-pc-windows-msvc
           components: "rustfmt"
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
-          prefix-key: zero-win-${{ matrix.arch }}
+          prefix-key: zero-win-arm64
           workspaces: engine
 
       - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
@@ -169,7 +181,7 @@ jobs:
         working-directory: engine
         shell: bash
         env:
-          VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.arch }}-windows-static
+          VCPKG_DEFAULT_HOST_TRIPLET: arm64-windows-static
         run: |
           if ! $VCPKG_ROOT/vcpkg install --triplet $TRIPLET --x-install-root="$VCPKG_ROOT/installed"; then
             find "${VCPKG_ROOT}/" -name "*.log" | while read -r f; do echo "$f:"; cat "$f"; done
@@ -184,7 +196,7 @@ jobs:
         working-directory: engine
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec
-          mv ./flutter/build/windows/${{ matrix.arch }}/runner/Release ./Wucherer.Pro
+          mv ./flutter/build/windows/arm64/runner/Release ./Wucherer.Pro
           Rename-Item ./Wucherer.Pro/rustdesk.exe Wucherer.Pro.exe
 
       - name: Ergebnis prüfen
@@ -196,32 +208,35 @@ jobs:
 
       # Einzelne Setup-EXE (Inno Setup). Schlägt das fehl, bleibt der Ordner trotzdem erhalten.
       - name: Setup-EXE bauen
+        continue-on-error: true
         working-directory: engine
         run: |
           choco install innosetup -y --no-progress
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe" }
-          & $iscc "/DSourceDir=$PWD\Wucherer.Pro" "/DAppArch=${{ matrix.arch }}" "/DAppVersion=$env:RUSTDESK_TAG" "/DSetupIcon=$PWD\flutter\windows\runner\resources\app_icon.ico" "$env:GITHUB_WORKSPACE\installer\wucherer-pro.iss"
+          & $iscc "/DSourceDir=$PWD\Wucherer.Pro" "$env:GITHUB_WORKSPACE\installer\wucherer-pro.iss"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Move-Item "$env:GITHUB_WORKSPACE\installer\Output\Wucherer.Pro-Setup-${{ matrix.arch }}.exe" .
+          Move-Item "$env:GITHUB_WORKSPACE\installer\Output\Wucherer.Pro-Setup-arm64.exe" .
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: Wucherer.Pro-windows-${{ matrix.arch }}-Ordner
+          name: Wucherer.Pro-windows-arm64-Ordner
           path: engine/Wucherer.Pro
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: Wucherer.Pro-windows-${{ matrix.arch }}-Setup
-          path: engine/Wucherer.Pro-Setup-${{ matrix.arch }}.exe
-          if-no-files-found: error
+          name: Wucherer.Pro-windows-arm64-Setup
+          path: engine/Wucherer.Pro-Setup-arm64.exe
+          if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
   # 3) macOS (Apple Silicon)
   # ---------------------------------------------------------------------------
   macos-arm64:
-    needs: [bridge]
+    needs: [version, bridge]
     runs-on: macos-15
+    env:
+      RUSTDESK_TAG: ${{ needs.version.outputs.tag }}
     steps:
       - name: Cache-Variablen für vcpkg exportieren
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
@@ -300,18 +315,53 @@ jobs:
           export MACOSX_DEPLOYMENT_TARGET="${MIN_MACOS_VERSION}"
           ./build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit
 
-      - name: App signieren und DMG notarisieren
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: bash scripts/sign_macos.sh
+      - name: App signieren (Ad-hoc) und verpacken
+        working-directory: engine
+        run: |
+          SRC="flutter/build/macos/Build/Products/Release/RustDesk.app"
+          APP="flutter/build/macos/Build/Products/Release/Wucherer.Pro.app"
+          test -d "$SRC"
+          mv "$SRC" "$APP"
+          PL="$APP/Contents/Info.plist"
+          for k in CFBundleName CFBundleDisplayName; do
+            /usr/libexec/PlistBuddy -c "Set :$k Wucherer.Pro" "$PL" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :$k string Wucherer.Pro" "$PL"
+          done
+          codesign --force --deep --sign - --entitlements flutter/macos/Runner/Release.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+          # ditto erhält die internen Verknüpfungen (zip/tar würde sie zerstören).
+          ditto -c -k --keepParent "$APP" Wucherer.Pro-macos-arm64.zip
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: Wucherer.Pro-macos-arm64
-          path: engine/Wucherer.Pro-macos-arm64.dmg
-          if-no-files-found: error
+          path: engine/Wucherer.Pro-macos-arm64.zip
+
+  # ---------------------------------------------------------------------------
+  # 4) Fertige Dateien als Release mit festem Download-Link bereitstellen
+  # ---------------------------------------------------------------------------
+  release:
+    needs: [version, windows-arm64, macos-arm64]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: Wucherer.Pro-*
+          path: dl
+
+      - name: Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RD_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          mkdir out
+          cp dl/Wucherer.Pro-macos-arm64/*.zip out/ || true
+          cp dl/Wucherer.Pro-windows-arm64-Setup/*.exe out/ || true
+          (cd dl/Wucherer.Pro-windows-arm64-Ordner && zip -qr ../../out/Wucherer.Pro-windows-arm64.zip .)
+          ls -la out
+          TAG="build-$(date +%Y-%m-%d-%H%M)"
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" \
+            --title "Wucherer.Pro Remote $(date +%Y-%m-%d)" \
+            --notes "Basiert auf RustDesk $RD_TAG."
