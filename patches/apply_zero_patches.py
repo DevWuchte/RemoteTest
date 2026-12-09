@@ -75,6 +75,14 @@ sub_once(
     "Servervorgaben",
 )
 
+# 2b) Zur Sicherheit auch die fest eingebauten Standardwerte von RustDesk ersetzen,
+#     damit der eigene Server und Schlüssel überall gelten (nicht kritisch, wenn der Anker fehlt).
+text = cfg.read_text(encoding="utf-8")
+text, n1 = re.subn(r'(pub const RS_PUB_KEY: &str = )"[^"]*";', rf'\1"{SERVER_KEY}";', text)
+text, n2 = re.subn(r'(pub const RENDEZVOUS_SERVERS: &\[&str\] = )&\[[^\]]*\];', rf'\1&["{SERVER}"];', text)
+cfg.write_text(text, encoding="utf-8")
+print(f"ok: Standardwerte (Schlüssel: {n1}, Server: {n2})")
+
 # 3) macOS: eigene Bundle-ID (Bildschirmfreigabe & Co. getrennt vom echten RustDesk).
 xc = root / "flutter/macos/Runner/Configs/AppInfo.xcconfig"
 if xc.exists():

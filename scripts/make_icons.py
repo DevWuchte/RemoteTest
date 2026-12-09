@@ -23,11 +23,26 @@ if ico.parent.exists():
     logo.save(ico, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     print("ok: app_icon.ico")
 
-for name in ("icon.png", "logo.png"):
-    target = engine / "flutter/assets" / name
-    if target.exists():
-        logo.resize((512, 512), Image.LANCZOS).save(target)
-        print("ok:", name)
+assets = engine / "flutter/assets"
+for name in ("icon.png", "logo.png"):  # icon.png zeigt z. B. die Titelleiste
+    logo.resize((512, 512), Image.LANCZOS).save(assets / name)
+    print("ok:", name)
+favicon = assets / "wucherer-pro-favicon.svg"
+if favicon.exists():
+    (assets / "icon.svg").write_bytes(favicon.read_bytes())
+    print("ok: icon.svg")
+
+res = engine / "res"
+if res.exists():
+    for name in ("icon.ico", "tray-icon.ico"):
+        logo.save(res / name, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    logo.resize((512, 512), Image.LANCZOS).save(res / "mac-icon.png")
+    print("ok: res-Icons")
+
+icns = engine / "flutter/macos/Runner/AppIcon.icns"
+if icns.exists():
+    logo.resize((1024, 1024), Image.LANCZOS).save(icns, format="ICNS")
+    print("ok: AppIcon.icns")
 
 iconset = engine / "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset"
 contents = iconset / "Contents.json"

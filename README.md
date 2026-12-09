@@ -18,7 +18,7 @@ automatisch geholt und dann:
 | `overlay/flutter/lib/zero/` | **Eigene Oberfläche** (Startseite, Farben). Hier wird gestaltet. |
 | `patches/apply_zero_patches.py` | Servereinstellungen, App-Name, Einhängen der eigenen Startseite |
 | `scripts/prepare_engine.sh` | Holt RustDesk und bereitet alles vor |
-| `.github/workflows/build.yml` | Automatischer Build für Windows-ARM und Mac |
+| `.github/workflows/main.yml` | Automatischer Build für Windows-ARM und Mac |
 
 ## Bauen (ohne lokale Werkzeuge)
 
